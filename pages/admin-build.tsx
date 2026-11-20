@@ -1,7 +1,11 @@
-import { useState, useRef, useEffect, useMemo } from "react";
+import { useState, useRef, useEffect, useMemo, useCallback, memo } from "react";
 import { useRouter } from "next/router";
 import ReactCrop, { type Crop, type PixelCrop, makeAspectCrop, convertToPixelCrop } from "react-image-crop";
 import "react-image-crop/dist/ReactCrop.css";
+import {
+  MAX_SAFE_PIXELS, mosaicImageSize, diceMapImageSize,
+  renderMosaicPng, renderDiceMapPng, downloadBlob,
+} from "@/utils/diceImageExport";
 
 const BACKEND_URL = "https://dice-mosaic-backend.onrender.com";
 
@@ -191,6 +195,198 @@ function Toggle({ label, value, onChange, disabled }: {
   );
 }
 
+// ─── Memoized style picker card ──────────────────────────────────────────────
+// Each preview renders rows×cols <img> tags (100k+ for big grids), so cards only
+// re-render when their style grid or selected state changes — never on cell edits.
+
+const StylePreview = memo(function StylePreview({ grid }: { grid: number[][] }) {
+  const cols = grid[0]?.length ?? 1;
+  const rows = grid.length;
+  return (
+    <div style={{
+      display: "grid",
+      gridTemplateColumns: `repeat(${cols}, 1fr)`,
+      aspectRatio: `${cols} / ${rows}`,
+      width: "100%",
+      lineHeight: 0,
+      overflow: "hidden",
+      borderRadius: 3,
+    }}>
+      {grid.map((row, r) =>
+        row.map((val, c) => (
+          // eslint-disable-next-line @next/next/no-img-element
+          <img
+            key={`${r}-${c}`}
+            src={`/dice/dice_${val}.png`}
+            alt=""
+            style={{ width: "100%", height: "100%", display: "block", objectFit: "cover" }}
+          />
+        ))
+      )}
+    </div>
+  );
+});
+
+const StyleCard = memo(function StyleCard({ styleId, grid, isSelected, onSelect }: {
+  styleId: number; grid: number[][]; isSelected: boolean; onSelect: (styleId: number) => void;
+}) {
+  return (
+    <div
+      onClick={() => onSelect(styleId)}
+      style={{
+        cursor: "pointer",
+        border: isSelected ? "2px solid #e74c3c" : "2px solid #444",
+        borderRadius: 6,
+        padding: 6,
+        backgroundColor: isSelected ? "#2a1a1a" : "#222",
+        transition: "border 0.15s",
+      }}
+    >
+      <StylePreview grid={grid} />
+      <div style={{ fontSize: "0.75rem", color: isSelected ? "#e74c3c" : "#888", textAlign: "center", marginTop: 5 }}>
+        Style #{styleId}{isSelected ? " ✓ selected" : ""}
+      </div>
+    </div>
+  );
+});
+
+// ─── Memoized editor grid ────────────────────────────────────────────────────
+// Rows re-render only when their grid/orientation row array changes (cycleCell
+// copies just the edited row); cells re-render only when their own props change.
+
+const GridCell = memo(function GridCell({ r, c, val, orient, size, diceView, onCycle }: {
+  r: number; c: number; val: number; orient: number; size: number; diceView: boolean;
+  onCycle: (r: number, c: number) => void;
+}) {
+  return (
+    <div
+      title={`R${r + 1} C${c + 1} = ${val}${orient ? ` rot${orient}°` : ""}`}
+      style={{
+        flexShrink: 0,
+        transform: orient !== 0 ? `rotate(${orient}deg)` : undefined,
+      }}
+    >
+      <DiceCell
+        val={val}
+        size={size}
+        diceView={diceView}
+        onClick={() => onCycle(r, c)}
+        cursor="pointer"
+        border={(!diceView && val === 6) ? "1px solid #444" : undefined}
+      />
+    </div>
+  );
+});
+
+const GridRow = memo(function GridRow({ r, row, orientRow, size, diceView, onCycle }: {
+  r: number; row: number[]; orientRow: number[] | undefined; size: number; diceView: boolean;
+  onCycle: (r: number, c: number) => void;
+}) {
+  return (
+    <div style={{ display: "flex" }}>
+      {row.map((val, c) => (
+        <GridCell key={c} r={r} c={c} val={val} orient={orientRow?.[c] ?? 0}
+          size={size} diceView={diceView} onCycle={onCycle} />
+      ))}
+    </div>
+  );
+});
+
+// ─── PNG download panel ──────────────────────────────────────────────────────
+// Separate component (memoized) so progress updates re-render only this panel,
+// not the whole page with its 100k-cell grid.
+
+const PngDownloadPanel = memo(function PngDownloadPanel({ grid, orientations }: {
+  grid: number[][]; orientations: number[][] | null;
+}) {
+  const [pxPerDie, setPxPerDie] = useState<20 | 30>(20);
+  const [busy, setBusy] = useState<null | { kind: "mosaic" | "map"; progress: number }>(null);
+  const [result, setResult] = useState("");
+
+  const rows = grid.length;
+  const cols = grid[0]?.length ?? 0;
+  const mosaic = mosaicImageSize(rows, cols, pxPerDie);
+  const map = diceMapImageSize(rows, cols, pxPerDie);
+  const tooBig = map.width * map.height > MAX_SAFE_PIXELS;
+
+  const handleDownload = async (kind: "mosaic" | "map") => {
+    if (busy) return;
+    setBusy({ kind, progress: 0 });
+    setResult("");
+    try {
+      const onProgress = (p: number) => setBusy({ kind, progress: p });
+      const blob = kind === "mosaic"
+        ? await renderMosaicPng(grid, orientations, pxPerDie, onProgress)
+        : await renderDiceMapPng(grid, DICE_COLORS, pxPerDie, onProgress);
+      const filename = `pipcasso_${kind === "mosaic" ? "mosaic" : "dice_map"}_${cols}x${rows}_${pxPerDie}px.png`;
+      downloadBlob(blob, filename);
+      setResult(`✓ ${filename} — ${(blob.size / 1024 / 1024).toFixed(1)} MB`);
+    } catch (err) {
+      console.error("[admin-build] PNG download failed:", err);
+      setResult(`✗ Download failed: ${err instanceof Error ? err.message : "unknown error"}`);
+    } finally {
+      setBusy(null);
+    }
+  };
+
+  const btn = (kind: "mosaic" | "map", label: string, bg: string) => (
+    <button
+      onClick={() => handleDownload(kind)}
+      disabled={!!busy}
+      style={{
+        padding: "0.5rem 1.25rem", backgroundColor: bg, color: "#fff",
+        border: "none", borderRadius: 6, cursor: busy ? "not-allowed" : "pointer",
+        opacity: busy ? 0.5 : 1, fontWeight: "bold", fontSize: "0.9rem",
+      }}
+    >
+      {busy?.kind === kind ? `Rendering… ${Math.round(busy.progress * 100)}%` : label}
+    </button>
+  );
+
+  return (
+    <div style={{
+      marginTop: "1.5rem", padding: "0.75rem 1rem",
+      backgroundColor: "#222", border: "1px solid #444", borderRadius: 8,
+      display: "flex", flexDirection: "column", gap: "0.6rem",
+    }}>
+      <div style={{ display: "flex", flexWrap: "wrap", gap: "1rem", alignItems: "center" }}>
+        <span style={{ fontSize: "0.75rem", color: "#666", letterSpacing: 1, textTransform: "uppercase" }}>
+          Download PNG
+        </span>
+        <label style={{ fontSize: "0.8rem", color: "#aaa" }}>
+          Pixels per die{" "}
+          <select
+            value={pxPerDie}
+            onChange={(e) => setPxPerDie(Number(e.target.value) as 20 | 30)}
+            disabled={!!busy}
+            style={{ padding: "0.3rem", backgroundColor: "#333", color: "#eee", border: "1px solid #555", borderRadius: 4 }}
+          >
+            <option value={20}>20 px</option>
+            <option value={30}>30 px</option>
+          </select>
+        </label>
+        {btn("mosaic", "Download mosaic image", "#6B3FA0")}
+        {btn("map", "Download dice map", "#16a085")}
+      </div>
+      <div style={{ fontSize: "0.75rem", color: "#888" }}>
+        Mosaic: {mosaic.width.toLocaleString()} × {mosaic.height.toLocaleString()} px
+        {" · "}Dice map: {map.width.toLocaleString()} × {map.height.toLocaleString()} px
+        {" · "}uses current edits and orientation toggles
+      </div>
+      {tooBig && (
+        <div style={{ fontSize: "0.78rem", color: "#e07830" }}>
+          ⚠ Over ~100 megapixels — the browser may fail to create or save this image. Try 20 px per die.
+        </div>
+      )}
+      {result && (
+        <div style={{ fontSize: "0.8rem", color: result.startsWith("✓") ? "#27ae60" : "#e74c3c" }}>
+          {result}
+        </div>
+      )}
+    </div>
+  );
+});
+
 // ─── Page ─────────────────────────────────────────────────────────────────────
 
 const ADMIN_PASSWORD = "Pipcasso!321";
@@ -279,6 +475,8 @@ export default function AdminBuildPage() {
   // ── Merged display orientations (used for rendering and export) ────────────
   // Priority for val 2/3: slopeGradient > smartRotation > 0
   // Priority for val 6:   paritySixes   > alternateSixes > 0
+  // Previous result, so unchanged rows keep their array identity (lets GridRow skip re-rendering)
+  const prevOrientationsRef = useRef<number[][] | null>(null);
   const displayOrientations = useMemo<number[][] | null>(() => {
     if (!grid) return null;
     const rows = grid.length;
@@ -319,6 +517,14 @@ export default function AdminBuildPage() {
       applyParityOrientations(grid, result);
     }
 
+    const prev = prevOrientationsRef.current;
+    if (prev) {
+      for (let r = 0; r < rows; r++) {
+        const p = prev[r];
+        if (p && p.length === cols && p.every((v, c) => v === result[r][c])) result[r] = p;
+      }
+    }
+    prevOrientationsRef.current = result;
     return result;
   }, [grid, smartRotation, rotations, slopeGradient, slopeRotations, alternateSixes, paritySixes]);
 
@@ -503,15 +709,21 @@ export default function AdminBuildPage() {
   };
 
   // ── Cell editing ──────────────────────────────────────────────────────────
-  const cycleCell = (r: number, c: number) => {
-    if (!grid) return;
+  // Copies only the edited row so other rows keep their identity (memoized GridRow skips them)
+  const cycleCell = useCallback((r: number, c: number) => {
     setGrid((prev) => {
       if (!prev) return prev;
-      const next = prev.map((row) => [...row]);
+      const next = [...prev];
+      next[r] = [...prev[r]];
       next[r][c] = (next[r][c] + 1) % 7;
       return next;
     });
-  };
+  }, []);
+
+  // Stable callback for memoized StyleCards; always calls the latest handleSelectStyle
+  const selectStyleRef = useRef(handleSelectStyle);
+  useEffect(() => { selectStyleRef.current = handleSelectStyle; });
+  const onSelectStyle = useCallback((styleId: number) => { selectStyleRef.current(styleId); }, []);
 
   // ── Export ────────────────────────────────────────────────────────────────
   const handleExport = async () => {
@@ -760,50 +972,15 @@ export default function AdminBuildPage() {
             gridTemplateColumns: "repeat(auto-fill, minmax(400px, 1fr))",
             gap: "1rem",
           }}>
-            {mosaicStyles.map((s) => {
-              const cols = s.grid[0]?.length ?? 1;
-              const rows = s.grid.length;
-              const isSelected = selectedStyleId === s.style_id;
-              return (
-                <div
-                  key={s.style_id}
-                  onClick={() => handleSelectStyle(s.style_id)}
-                  style={{
-                    cursor: "pointer",
-                    border: isSelected ? "2px solid #e74c3c" : "2px solid #444",
-                    borderRadius: 6,
-                    padding: 6,
-                    backgroundColor: isSelected ? "#2a1a1a" : "#222",
-                    transition: "border 0.15s",
-                  }}
-                >
-                  <div style={{
-                    display: "grid",
-                    gridTemplateColumns: `repeat(${cols}, 1fr)`,
-                    aspectRatio: `${cols} / ${rows}`,
-                    width: "100%",
-                    lineHeight: 0,
-                    overflow: "hidden",
-                    borderRadius: 3,
-                  }}>
-                    {s.grid.map((row, r) =>
-                      row.map((val, c) => (
-                        // eslint-disable-next-line @next/next/no-img-element
-                        <img
-                          key={`${r}-${c}`}
-                          src={`/dice/dice_${val}.png`}
-                          alt=""
-                          style={{ width: "100%", height: "100%", display: "block", objectFit: "cover" }}
-                        />
-                      ))
-                    )}
-                  </div>
-                  <div style={{ fontSize: "0.75rem", color: isSelected ? "#e74c3c" : "#888", textAlign: "center", marginTop: 5 }}>
-                    Style #{s.style_id}{isSelected ? " ✓ selected" : ""}
-                  </div>
-                </div>
-              );
-            })}
+            {mosaicStyles.map((s) => (
+              <StyleCard
+                key={s.style_id}
+                styleId={s.style_id}
+                grid={s.grid}
+                isSelected={selectedStyleId === s.style_id}
+                onSelect={onSelectStyle}
+              />
+            ))}
           </div>
         </div>
       )}
@@ -847,30 +1024,8 @@ export default function AdminBuildPage() {
             overflowX: "auto",
           }}>
             {grid.map((row, r) => (
-              <div key={r} style={{ display: "flex" }}>
-                {row.map((val, c) => {
-                  const orient = displayOrientations?.[r]?.[c] ?? 0;
-                  return (
-                    <div
-                      key={c}
-                      title={`R${r + 1} C${c + 1} = ${val}${orient ? ` rot${orient}°` : ""}`}
-                      style={{
-                        flexShrink: 0,
-                        transform: orient !== 0 ? `rotate(${orient}deg)` : undefined,
-                      }}
-                    >
-                      <DiceCell
-                        val={val}
-                        size={cellSize}
-                        diceView={diceView}
-                        onClick={() => cycleCell(r, c)}
-                        cursor="pointer"
-                        border={(!diceView && val === 6) ? "1px solid #444" : undefined}
-                      />
-                    </div>
-                  );
-                })}
-              </div>
+              <GridRow key={r} r={r} row={row} orientRow={displayOrientations?.[r]}
+                size={cellSize} diceView={diceView} onCycle={cycleCell} />
             ))}
           </div>
 
@@ -920,6 +1075,8 @@ export default function AdminBuildPage() {
               </p>
             )}
           </div>
+
+          <PngDownloadPanel grid={grid} orientations={displayOrientations} />
         </>
       )}
     </div>
