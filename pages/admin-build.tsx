@@ -6,6 +6,7 @@ import {
   MAX_SAFE_PIXELS, mosaicImageSize, diceMapImageSize,
   renderMosaicPng, renderDiceMapPng, downloadBlob,
 } from "@/utils/diceImageExport";
+import MachineExportPanel from "@/components/MachineExportPanel";
 
 const BACKEND_URL = "https://dice-mosaic-backend.onrender.com";
 
@@ -824,13 +825,13 @@ export default function AdminBuildPage() {
         {/* Grid size */}
         <div>
           <label style={{ display: "block", marginBottom: 4, fontSize: "0.8rem", color: "#aaa" }}>Width</label>
-          <input type="number" value={gridWidth} min={10} max={200}
+          <input type="number" value={gridWidth} min={10} max={1000}
             onChange={(e) => setGridWidth(Number(e.target.value))}
             style={{ width: 60, padding: "0.35rem", backgroundColor: "#333", color: "#eee", border: "1px solid #555", borderRadius: 4 }} />
         </div>
         <div>
           <label style={{ display: "block", marginBottom: 4, fontSize: "0.8rem", color: "#aaa" }}>Height</label>
-          <input type="number" value={gridHeight} min={10} max={200}
+          <input type="number" value={gridHeight} min={10} max={1000}
             onChange={(e) => setGridHeight(Number(e.target.value))}
             style={{ width: 60, padding: "0.35rem", backgroundColor: "#333", color: "#eee", border: "1px solid #555", borderRadius: 4 }} />
         </div>
@@ -1077,6 +1078,8 @@ export default function AdminBuildPage() {
           </div>
 
           <PngDownloadPanel grid={grid} orientations={displayOrientations} />
+          <MachineExportPanel grid={grid} orientations={displayOrientations}
+            styleId={selectedStyleId} colors={DICE_COLORS} />
         </>
       )}
     </div>
