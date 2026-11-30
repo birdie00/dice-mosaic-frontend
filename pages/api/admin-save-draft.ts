@@ -1,9 +1,11 @@
 import type { NextApiRequest, NextApiResponse } from "next";
 import { supabase } from "@/lib/supabase";
 import { nanoid } from "nanoid";
+import { isAdmin } from "@/lib/adminAuth";
 
 export default async function handler(req: NextApiRequest, res: NextApiResponse) {
   if (req.method !== "POST") return res.status(405).end();
+  if (!isAdmin(req)) return res.status(401).json({ error: "Not signed in" });
 
   const { grid, rotations } = req.body;
 
