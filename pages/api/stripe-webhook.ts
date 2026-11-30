@@ -5,6 +5,7 @@ import type { NextApiRequest, NextApiResponse } from "next";
 import Stripe from "stripe";
 import { Resend } from "resend";
 import { supabase } from "@/lib/supabase";
+import { submitGelatoOrder } from "@/lib/gelato";
 
 const resend = new Resend(process.env.RESEND_API_KEY);
 
@@ -177,30 +178,18 @@ export default async function handler(req: NextApiRequest, res: NextApiResponse)
           console.error("❌", gelatoErrorMessage);
           gelatoFailed = true;
         } else {
-          const gelatoRes = await fetch(`${process.env.NEXT_PUBLIC_SITE_URL}/api/submit-gelato-order`, {
-            method: "POST",
-            headers: { "Content-Type": "application/json" },
-            body: JSON.stringify({
-              name: session.customer_details?.name,
-              email: session.customer_details?.email,
-              address: session.customer_details?.address,
-              imageUrl: session.metadata!.highResImageUrl,
-              productUid,
-            }),
+          const orderId = await submitGelatoOrder({
+            name: session.customer_details?.name,
+            email: session.customer_details?.email,
+            address: session.customer_details?.address,
+            imageUrl: session.metadata!.highResImageUrl,
+            productUid,
           });
-
-          if (!gelatoRes.ok) {
-            gelatoErrorMessage = await gelatoRes.text();
-            console.error("❌ Gelato order submission failed:", gelatoErrorMessage);
-            gelatoFailed = true;
-          } else {
-            const result = await gelatoRes.json();
-            console.log("✅ Gelato order submitted. Order ID:", result.orderId);
-          }
+          console.log("✅ Gelato order submitted. Order ID:", orderId);
         }
       } catch (err: any) {
         gelatoErrorMessage = err?.message || String(err);
-        console.error("❌ Error calling submit-gelato-order:", err);
+        console.error("❌ Gelato order submission failed:", err);
         gelatoFailed = true;
       }
 
