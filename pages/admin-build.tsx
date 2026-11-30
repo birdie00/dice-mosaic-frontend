@@ -1,5 +1,7 @@
 import { useState, useRef, useEffect, useMemo, useCallback, memo } from "react";
 import { useRouter } from "next/router";
+import type { GetServerSideProps } from "next";
+import { isAdmin } from "@/lib/adminAuth";
 import ReactCrop, { type Crop, type PixelCrop, makeAspectCrop, convertToPixelCrop } from "react-image-crop";
 import "react-image-crop/dist/ReactCrop.css";
 import {
@@ -390,42 +392,113 @@ const PngDownloadPanel = memo(function PngDownloadPanel({ grid, orientations }: 
 
 // ─── Page ─────────────────────────────────────────────────────────────────────
 
-const ADMIN_PASSWORD = "Pipcasso!321";
-const SESSION_KEY = "admin_build_authed";
+// Sign-in is decided on the SERVER: getServerSideProps reads the HttpOnly cookie set by
+// /api/admin-login. If it's missing or invalid, the admin tools are never rendered — only
+// the password box. The password itself is never in this file.
+type PageProps = { authed: boolean };
 
-export default function AdminBuildPage() {
+export const getServerSideProps: GetServerSideProps<PageProps> = async ({ req, res }) => {
+  res.setHeader("Cache-Control", "private, no-store");
+  return { props: { authed: isAdmin(req) } };
+};
+
+export default function AdminBuildPage({ authed }: PageProps) {
+  return authed ? <AdminTools /> : <AdminLogin />;
+}
+
+function AdminLogin() {
   const router = useRouter();
-  const [keyOk, setKeyOk] = useState(false);
-  const [passwordOk, setPasswordOk] = useState(false);
   const [passwordInput, setPasswordInput] = useState("");
-  const [passwordError, setPasswordError] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+  const [busy, setBusy] = useState(false);
 
-  const authed = keyOk && passwordOk;
-
-  // URL key check
-  useEffect(() => {
-    if (!router.isReady) return;
-    if (router.query.key === "pipcasso") {
-      setKeyOk(true);
-    } else {
-      router.replace("/");
+  const handlePasswordSubmit = async () => {
+    if (busy || !passwordInput) return;
+    setBusy(true);
+    setError(null);
+    try {
+      const res = await fetch("/api/admin-login", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ password: passwordInput }),
+      });
+      if (res.ok) {
+        setPasswordInput("");
+        // Re-run getServerSideProps; the server now sees the cookie and shows the tools.
+        await router.replace(router.asPath);
+        return;
+      }
+      const data = await res.json().catch(() => ({}));
+      setError(data?.error ?? `Sign-in failed (HTTP ${res.status})`);
+    } catch {
+      setError("Network error — please try again");
+    } finally {
+      setBusy(false);
     }
-  }, [router.isReady, router.query.key]);
+  };
 
-  // Restore password auth from sessionStorage
-  useEffect(() => {
-    if (typeof sessionStorage !== "undefined" && sessionStorage.getItem(SESSION_KEY) === "1") {
-      setPasswordOk(true);
-    }
-  }, []);
+  return (
+    <div style={{
+      minHeight: "100vh", backgroundColor: "#1a1a1a", display: "flex",
+      alignItems: "center", justifyContent: "center", fontFamily: "monospace",
+    }}>
+      <form
+        onSubmit={(e) => { e.preventDefault(); handlePasswordSubmit(); }}
+        style={{
+          backgroundColor: "#222", border: "1px solid #444", borderRadius: 8,
+          padding: "2rem 2.5rem", width: 320, textAlign: "center",
+        }}
+      >
+        <div style={{ fontSize: "1.1rem", color: "#f1c40f", fontWeight: "bold", marginBottom: "1.5rem" }}>
+          🔒 Admin Build Mode
+        </div>
+        <input
+          type="password"
+          autoComplete="current-password"
+          value={passwordInput}
+          onChange={(e) => { setPasswordInput(e.target.value); setError(null); }}
+          placeholder="Password"
+          autoFocus
+          style={{
+            width: "100%", padding: "0.6rem 0.75rem", borderRadius: 6,
+            border: error ? "1px solid #e74c3c" : "1px solid #555",
+            backgroundColor: "#333", color: "#eee", fontSize: "1rem",
+            boxSizing: "border-box", marginBottom: "0.75rem",
+          }}
+        />
+        {error && (
+          <div style={{ color: "#e74c3c", fontSize: "0.82rem", marginBottom: "0.75rem" }}>
+            {error}
+          </div>
+        )}
+        <button
+          type="submit"
+          disabled={busy}
+          style={{
+            width: "100%", padding: "0.6rem", backgroundColor: "#e74c3c", color: "#fff",
+            border: "none", borderRadius: 6, fontWeight: "bold", fontSize: "0.95rem",
+            cursor: busy ? "wait" : "pointer", opacity: busy ? 0.7 : 1,
+          }}
+        >
+          {busy ? "Checking…" : "Sign in"}
+        </button>
+      </form>
+    </div>
+  );
+}
 
-  const handlePasswordSubmit = () => {
-    if (passwordInput === ADMIN_PASSWORD) {
-      sessionStorage.setItem(SESSION_KEY, "1");
-      setPasswordOk(true);
-      setPasswordError(false);
-    } else {
-      setPasswordError(true);
+function AdminTools() {
+  const router = useRouter();
+  const [signingOut, setSigningOut] = useState(false);
+
+  const handleSignOut = async () => {
+    setSigningOut(true);
+    try {
+      await fetch("/api/admin-login", { method: "DELETE" });
+    } finally {
+      // Re-run getServerSideProps; with the cookie gone the server shows the sign-in box.
+      await router.replace(router.asPath);
+      setSigningOut(false);
     }
   };
 
@@ -740,6 +813,9 @@ export default function AdminBuildPage() {
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify(payload),
       });
+      if (res.status === 401) {
+        throw new Error("Your sign-in has expired. Reload the page and sign in again (your work on screen will be lost, so download anything you need first).");
+      }
       const data = await res.json();
       console.log("[admin-build] export response status:", res.status, "| body:", data);
       if (!res.ok) throw new Error(data?.detail ?? data?.error ?? `HTTP ${res.status}`);
@@ -756,61 +832,22 @@ export default function AdminBuildPage() {
     ? Math.max(6, Math.min(14, Math.floor(900 / (grid[0]?.length ?? 60))))
     : 10;
 
-  if (!keyOk) return null;
-
-  if (!passwordOk) {
-    return (
-      <div style={{
-        minHeight: "100vh", backgroundColor: "#1a1a1a", display: "flex",
-        alignItems: "center", justifyContent: "center", fontFamily: "monospace",
-      }}>
-        <div style={{
-          backgroundColor: "#222", border: "1px solid #444", borderRadius: 8,
-          padding: "2rem 2.5rem", width: 320, textAlign: "center",
-        }}>
-          <div style={{ fontSize: "1.1rem", color: "#f1c40f", fontWeight: "bold", marginBottom: "1.5rem" }}>
-            🔒 Admin Build Mode
-          </div>
-          <input
-            type="password"
-            value={passwordInput}
-            onChange={(e) => { setPasswordInput(e.target.value); setPasswordError(false); }}
-            onKeyDown={(e) => e.key === "Enter" && handlePasswordSubmit()}
-            placeholder="Password"
-            autoFocus
-            style={{
-              width: "100%", padding: "0.6rem 0.75rem", borderRadius: 6,
-              border: passwordError ? "1px solid #e74c3c" : "1px solid #555",
-              backgroundColor: "#333", color: "#eee", fontSize: "1rem",
-              boxSizing: "border-box", marginBottom: "0.75rem",
-            }}
-          />
-          {passwordError && (
-            <div style={{ color: "#e74c3c", fontSize: "0.82rem", marginBottom: "0.75rem" }}>
-              Incorrect password
-            </div>
-          )}
-          <button
-            onClick={handlePasswordSubmit}
-            style={{
-              width: "100%", padding: "0.6rem", backgroundColor: "#e74c3c", color: "#fff",
-              border: "none", borderRadius: 6, fontWeight: "bold", fontSize: "0.95rem",
-              cursor: "pointer",
-            }}
-          >
-            Enter
-          </button>
-        </div>
-      </div>
-    );
-  }
-
-  // Suppress unused var warning — authed is the combined gate used above
-  void authed;
-
   return (
     <div style={{ fontFamily: "monospace", padding: "1.5rem", backgroundColor: "#1a1a1a", minHeight: "100vh", color: "#eee" }}>
-      <h1 style={{ margin: "0 0 1.5rem", fontSize: "1.3rem", color: "#f1c40f" }}>🔧 Admin Build Mode</h1>
+      <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", gap: "1rem", margin: "0 0 1.5rem" }}>
+        <h1 style={{ margin: 0, fontSize: "1.3rem", color: "#f1c40f" }}>🔧 Admin Build Mode</h1>
+        <button
+          onClick={handleSignOut}
+          disabled={signingOut}
+          style={{
+            padding: "0.4rem 0.9rem", backgroundColor: "#333", color: "#eee",
+            border: "1px solid #555", borderRadius: 6, fontSize: "0.85rem",
+            cursor: signingOut ? "wait" : "pointer",
+          }}
+        >
+          {signingOut ? "Signing out…" : "Sign out"}
+        </button>
+      </div>
 
       {/* Controls */}
       <div style={{ display: "flex", flexWrap: "wrap", gap: "1rem", alignItems: "flex-end", marginBottom: "1rem" }}>

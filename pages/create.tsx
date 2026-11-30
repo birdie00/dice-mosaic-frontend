@@ -100,12 +100,16 @@ export default function CreatePage() {
     preloadDiceImages();
   }, []);
 
-  // Detect admin mode from ?admin=pipcasso query param
+  // Admin extras (custom grid size) show only if the server says this browser is signed in
+  // (sign in at /admin-build). This only affects what's displayed; nothing here is trusted by the server.
   useEffect(() => {
-    if (router.isReady) {
-      setIsAdmin(router.query.admin === 'pipcasso');
-    }
-  }, [router.isReady, router.query.admin]);
+    let cancelled = false;
+    fetch('/api/admin-login')
+      .then((r) => (r.ok ? r.json() : { authed: false }))
+      .then((d) => { if (!cancelled) setIsAdmin(d?.authed === true); })
+      .catch(() => {});
+    return () => { cancelled = true; };
+  }, []);
 
   useEffect(() => {
     const { success } = router.query;

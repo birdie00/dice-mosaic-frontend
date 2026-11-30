@@ -4,7 +4,7 @@
 // A signed, HttpOnly cookie proves a browser has signed in; it lasts 12 hours.
 // Changing ADMIN_PASSWORD signs everyone out, because the cookie is signed with it.
 import crypto from "crypto";
-import type { NextApiRequest, NextApiResponse } from "next";
+import type { NextApiResponse } from "next";
 
 const COOKIE = "pipcasso_admin";
 const MAX_AGE_S = 60 * 60 * 12;
@@ -51,7 +51,8 @@ export function clearAdminCookie(res: NextApiResponse): void {
   res.setHeader("Set-Cookie", `${COOKIE}=; ${cookieFlags(0)}`);
 }
 
-export function isAdmin(req: NextApiRequest): boolean {
+// Works for API routes (NextApiRequest) and getServerSideProps (ctx.req) — both have .cookies.
+export function isAdmin(req: { cookies?: Partial<Record<string, string>> }): boolean {
   const key = secret();
   const raw = req.cookies?.[COOKIE];
   if (!key || !raw) return false;
